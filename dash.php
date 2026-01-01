@@ -1,45 +1,57 @@
 <?php
 session_start();
+include 'db.php';
 
 if (!isset($_SESSION['user'])) {
-    header("Location: index.php");
+    header("Location: login.php");
     exit;
 }
 
-$user = $_SESSION['user'];
+$user_id = $_SESSION['user']['id'];
 
 if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
     
     $amount = (float) $_POST['amount'];
     $type = $_POST['type'];
+    $description = $_POST['description'];
 
     if ($amount > 0) {
-        $date = date('Y-m-d H:i');
-        
-        if ($type == 'deposit') {
-            $_SESSION['wallet']['balance'] += $amount;
-            
-            array_unshift($_SESSION['wallet']['transactions'], [
-                'type' => 'إيداع',
-                'amount' => $amount,
-                'date' => $date,
-                'status' => 'مكتمل'
-            ]);
-            
-        } elseif ($type == 'withdraw') {
-            if ($_SESSION['wallet']['balance'] >= $amount) {
-                $_SESSION['wallet']['balance'] -= $amount;
-                $status = 'مكتمل';
-            } else {
-                $status = 'مرفوض (رصيد غير كاف)';
-            }
+        $conn->begin_transaction();
+        try {
+            if ($type == 'deposit') {
+                $sql = "UPDATE users SET balance = balance + ? WHERE id = ?";
+                $stmt = $conn->prepare($sql);
+                $stmt->bind_param("di", $amount, $user_id);
+                $stmt->execute();
 
-            array_unshift($_SESSION['wallet']['transactions'], [
-                'type' => 'سحب',
-                'amount' => $amount,
-                'date' => $date,
-                'status' => $status
-            ]);
+                $sql = "INSERT INTO transactions (user_id, type, amount, description) VALUES (?, 'deposit', ?, ?)";
+                $stmt = $conn->prepare($sql);
+                $stmt->bind_param("ids", $user_id, $amount, $description);
+                $stmt->execute();
+            } elseif ($type == 'withdraw') {
+                $sql = "SELECT balance FROM users WHERE id = ?";
+                $stmt = $conn->prepare($sql);
+                $stmt->bind_param("i", $user_id);
+                $stmt->execute();
+                $result = $stmt->get_result();
+                $user = $result->fetch_assoc();
+
+                if ($user['balance'] >= $amount) {
+                    $sql = "UPDATE users SET balance = balance - ? WHERE id = ?";
+                    $stmt = $conn->prepare($sql);
+                    $stmt->bind_param("di", $amount, $user_id);
+                    $stmt->execute();
+
+                    $sql = "INSERT INTO transactions (user_id, type, amount, description) VALUES (?, 'withdrawal', ?, ?)";
+                    $stmt = $conn->prepare($sql);
+                    $stmt->bind_param("ids", $user_id, $amount, $description);
+                    $stmt->execute();
+                }
+            }
+            $conn->commit();
+        } catch (mysqli_sql_exception $exception) {
+            $conn->rollback();
+            throw $exception;
         }
     }
     
@@ -47,21 +59,37 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['action'])) {
     exit;
 }
 
-$balance = $_SESSION['wallet']['balance'];
-$transactions = $_SESSION['wallet']['transactions'];
+// Fetch user data and transactions
+$sql = "SELECT * FROM users WHERE id = ?";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param("i", $user_id);
+$stmt->execute();
+$result = $stmt->get_result();
+$user = $result->fetch_assoc();
+$balance = $user['balance'];
 
-$total_income = 0;
-$total_expense = 0;
-
-foreach ($transactions as $tx) {
-    if ($tx['status'] == 'مكتمل') {
-        if ($tx['type'] == 'إيداع') {
-            $total_income += $tx['amount'];
-        } elseif ($tx['type'] == 'سحب') {
-            $total_expense += $tx['amount'];
-        }
-    }
+$sql = "SELECT * FROM transactions WHERE user_id = ? ORDER BY date DESC";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param("i", $user_id);
+$stmt->execute();
+$result = $stmt->get_result();
+$transactions = [];
+while ($row = $result->fetch_assoc()) {
+    $transactions[] = $row;
 }
+
+$sql = "SELECT type, SUM(amount) as total FROM transactions WHERE user_id = ? GROUP BY type";
+$stmt = $conn->prepare($sql);
+$stmt->bind_param("i", $user_id);
+$stmt->execute();
+$result = $stmt->get_result();
+$totals = [];
+while ($row = $result->fetch_assoc()) {
+    $totals[$row['type']] = $row['total'];
+}
+
+$total_income = $totals['deposit'] ?? 0;
+$total_expense = $totals['withdrawal'] ?? 0;
 
 $chart_labels = [];
 $chart_data = [];
@@ -115,11 +143,16 @@ foreach ($recent_tx as $tx) {
         <div class="forms-section">
             <div class="form-card">
                 <h3>إيداع مبلغ</h3>
-                <form method="POST">
+                <form action="dash.php" method="POST">
                     <input type="hidden" name="action" value="transaction">
                     <input type="hidden" name="type" value="deposit">
                     <div class="form-group">
-                        <input type="number" name="amount" placeholder="أدخل المبلغ" step="0.01" required>
+                        <label for="deposit-amount">المبلغ</label>
+                        <input type="number" id="deposit-amount" name="amount" placeholder="أدخل المبلغ" step="0.01" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="deposit-description">الوصف</label>
+                        <input type="text" id="deposit-description" name="description" placeholder="ادخل الوصف (اختياري)">
                     </div>
                     <button type="submit" class="btn-deposit">إيداع</button>
                 </form>
@@ -127,17 +160,22 @@ foreach ($recent_tx as $tx) {
             
             <div class="form-card">
                 <h3>سحب مبلغ</h3>
-                <form method="POST">
+                <form action="dash.php" method="POST">
                     <input type="hidden" name="action" value="transaction">
                     <input type="hidden" name="type" value="withdraw">
                     <div class="form-group">
-                        <input type="number" name="amount" placeholder="أدخل المبلغ" step="0.01" required>
+                        <label for="withdraw-amount">المبلغ</label>
+                        <input type="number" id="withdraw-amount" name="amount" placeholder="أدخل المبلغ" step="0.01" required>
+                    </div>
+                    <div class="form-group">
+                        <label for="withdraw-description">الوصف</label>
+                        <input type="text" id="withdraw-description" name="description" placeholder="ادخل الوصف (اختياري)">
                     </div>
                     <button type="submit" class="btn-withdraw">سحب</button>
                 </form>
             </div>
         </div>
-
+        
         <!-- Chart -->
         <div class="chart-section">
             <div class="card">
@@ -154,49 +192,45 @@ foreach ($recent_tx as $tx) {
                     <tr>
                         <th>النوع</th>
                         <th>المبلغ</th>
+                        <th>الوصف</th>
                         <th>التاريخ والوقت</th>
                         <th>الحالة</th>
                     </tr>
                 </thead>
                 <tbody>
                     <?php foreach ($transactions as $tx): ?>
-                        <tr class="<?php echo $tx['type'] == 'إيداع' ? 'income' : 'expense'; ?>">
-                            <td><?php echo htmlspecialchars($tx['type']); ?></td>
+                        <tr class="<?php echo $tx['type'] == 'deposit' ? 'income' : 'expense'; ?>">
+                            <td><?php echo $tx['type'] == 'deposit' ? 'إيداع' : 'سحب'; ?></td>
                             <td><?php echo number_format($tx['amount'], 2); ?> ر.س</td>
+                            <td><?php echo htmlspecialchars($tx['description']); ?></td>
                             <td><?php echo htmlspecialchars($tx['date']); ?></td>
-                            <td class="status <?php echo $tx['status'] == 'مكتمل' ? 'completed' : 'rejected'; ?>">
-                                <?php echo htmlspecialchars($tx['status']); ?>
-                            </td>
+                            <td class="status completed">مكتمل</td>
                         </tr>
                     <?php endforeach; ?>
                 </tbody>
             </table>
         </div>
     </div>
-
     <script>
         const ctx = document.getElementById('transactionChart').getContext('2d');
         const transactionChart = new Chart(ctx, {
             type: 'bar',
             data: {
-                labels: <?php echo json_encode($chart_labels); ?>,
+                labels: <?php echo json_encode(array_column($transactions, 'date')); ?>,
                 datasets: [{
                     label: 'المبلغ',
-                    data: <?php echo json_encode($chart_data); ?>,
-                    backgroundColor: 'rgba(54, 162, 235, 0.5)',
-                    borderColor: 'rgba(54, 162, 235, 1)',
+                    data: <?php echo json_encode(array_column($transactions, 'amount')); ?>,
+                    backgroundColor: 'rgba(32, 201, 151, 0.5)',
+                    borderColor: 'rgba(32, 201, 151, 1)',
                     borderWidth: 1
                 }]
             },
             options: {
                 responsive: true,
-                plugins: {
-                    legend: {
-                        labels: { font: { family: "'Arial', sans-serif" } }
-                    }
-                },
                 scales: {
-                    y: { beginAtZero: true }
+                    y: {
+                        beginAtZero: true
+                    }
                 }
             }
         });

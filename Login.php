@@ -1,5 +1,6 @@
 <?php
 session_start();
+include 'db.php';
 
 $error_msg = "";
 
@@ -8,27 +9,25 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['login'])) {
     $email = $_POST['email'];
     $password = $_POST['password'];
 
-    $valid_email = "admin@gmail.com";
-    $valid_password = "123";
+    $sql = "SELECT * FROM users WHERE email = ?";
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param("s", $email);
+    $stmt->execute();
+    $result = $stmt->get_result();
 
-    if ($email === $valid_email && $password === $valid_password) {
-        
-        $_SESSION['user'] = [
-            'name' => 'Admin User',
-            'email' => $email
-        ];
-
-        if (!isset($_SESSION['wallet'])) {
-            $_SESSION['wallet'] = [
-                'balance' => 2000.00,
-                'transactions' => [
-                    ['type' => 'إيداع', 'amount' => 2000, 'date' => date('Y-m-d H:i'), 'status' => 'مكتمل']
-                ]
+    if ($result->num_rows > 0) {
+        $user = $result->fetch_assoc();
+        if (password_verify($password, $user['password'])) {
+            $_SESSION['user'] = [
+                'id' => $user['id'],
+                'name' => $user['name'],
+                'email' => $user['email']
             ];
+            header("Location: dash.php");
+            exit;
+        } else {
+            $error_msg = "البريد الإلكتروني أو كلمة المرور غير صحيحة";
         }
-        
-        header("Location: dash.php");
-        exit;
     } else {
         $error_msg = "البريد الإلكتروني أو كلمة المرور غير صحيحة";
     }
@@ -66,7 +65,9 @@ if ($_SERVER["REQUEST_METHOD"] == "POST" && isset($_POST['login'])) {
                 <button type="submit" name="login" class="btn-login">دخول</button>
             </form>
             
-            <p class="demo-info">البيانات التجريبية:<br>البريد: admin@gmail.com<br>كلمة المرور: 123</p>
+            <p style="text-align: center; margin-top: 1rem;">
+                ليس لديك حساب؟ <a href="register.php">إنشاء حساب جديد</a>
+            </p>
         </div>
     </div>
 </body>
